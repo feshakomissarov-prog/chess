@@ -11,10 +11,10 @@ import threading
 import time
 
 import chess
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from chess_coach.diagnostics import shutdown_logging
 from chess_coach.lichess.puzzle_training import normalize_api_puzzle
@@ -94,6 +94,58 @@ def main() -> None:
         assert window.width() <= width and window.height() <= height
         assert page.board.isVisible() and page.fetch.isVisible() and page.hint.isVisible()
         physical_board_side = min(page.board.width(), page.board.height()) * page.board.devicePixelRatioF()
+        if physical_board_side < 320:
+            def size_pair(size) -> tuple[int, int]:
+                return size.width(), size.height()
+
+            def describe_widget(widget) -> dict:
+                layout = widget.layout()
+                return {
+                    "class": type(widget).__name__,
+                    "name": widget.objectName(),
+                    "geometry": widget.geometry().getRect(),
+                    "size_hint": size_pair(widget.sizeHint()),
+                    "minimum_size": size_pair(widget.minimumSize()),
+                    "maximum_size": size_pair(widget.maximumSize()),
+                    "visible": widget.isVisible(),
+                    "layout": ({
+                        "class": type(layout).__name__,
+                        "geometry": layout.geometry().getRect(),
+                        "size_hint": size_pair(layout.sizeHint()),
+                        "minimum_size": size_pair(layout.minimumSize()),
+                        "contents_margins": layout.getContentsMargins(),
+                        "spacing": layout.spacing(),
+                        "items": [
+                            {
+                                "class": type(item.widget()).__name__
+                                if item.widget() is not None else None,
+                                "name": item.widget().objectName()
+                                if item.widget() is not None else None,
+                                "geometry": item.geometry().getRect(),
+                                "size_hint": size_pair(item.sizeHint()),
+                                "minimum_size": size_pair(item.minimumSize()),
+                            }
+                            for index in range(layout.count())
+                            if (item := layout.itemAt(index)) is not None
+                        ],
+                    } if layout is not None else None),
+                }
+
+            geometry_chain = []
+            current = page.board
+            while current is not None:
+                geometry_chain.append(describe_widget(current))
+                current = current.parentWidget()
+            screen = window.screen()
+            print("COMPACT_PUZZLE_GEOMETRY=" + json.dumps({
+                "requested_size": [width, height],
+                "device_pixel_ratio": page.board.devicePixelRatioF(),
+                "physical_board_side": physical_board_side,
+                "screen_geometry": screen.geometry().getRect() if screen else None,
+                "screen_available_geometry": (
+                    screen.availableGeometry().getRect() if screen else None),
+                "widget_chain": geometry_chain,
+            }, ensure_ascii=False), flush=True)
         assert physical_board_side >= 320, (
             f"Puzzle board is too small: {page.board.width()}x{page.board.height()} logical, "
             f"DPR={page.board.devicePixelRatioF():.2f}, {physical_board_side:.0f} physical"
@@ -111,8 +163,28 @@ def main() -> None:
             app.processEvents()
             page._controls_layout.activate()
             app.processEvents()
+            assert page.training_mode_button.isVisible()
+            assert page.rated_mode_button.isVisible()
+            mode_rectangles = []
+            for widget in (page.training_mode_button, page.rated_mode_button,
+                           page.fetch, page.hint, page.reveal, page.repeat, page.next):
+                assert widget.isVisible(), f"{widget.accessibleName() or widget.text()} is hidden at {size_text}"
+                rect = widget.rect().translated(widget.mapTo(window, QPoint(0, 0)))
+                assert window.rect().contains(rect), (
+                    f"{widget.accessibleName() or widget.text()} outside window: {rect.getRect()}"
+                )
+                if widget in (page.training_mode_button, page.rated_mode_button):
+                    mode_rectangles.append(rect)
+            assert not mode_rectangles[0].intersects(mode_rectangles[1]), (
+                f"Training mode buttons overlap at {size_text}: "
+                f"{mode_rectangles[0].getRect()} / {mode_rectangles[1].getRect()}"
+            )
             for button in (page.hint, page.reveal, page.repeat, page.retry_save, page.next):
                 if button.isVisible():
+                    assert button.height() >= 30, (
+                        f"Action target is too short at {size_text}: "
+                        f"{button.text()} height={button.height()}"
+                    )
                     assert button.width() >= button.sizeHint().width(), (
                         f"Button text may be clipped at {size_text}: "
                         f"{button.text()} width={button.width()} "
@@ -167,7 +239,33 @@ def main() -> None:
             return rows
 
         window.game_repository.list_puzzle_accounts = delayed_list_accounts
-        page.account_selector.setCurrentIndex(page.account_selector.findData("lichess:visual-b"))
+        account_index = page.account_selector.findData("lichess:visual-b")
+        assert account_index >= 0
+        had_active_attempt = page._has_active_attempt()
+        exit_prompt_results: list[str] = []
+
+        def accept_active_attempt_exit() -> None:
+            dialog = QApplication.activeModalWidget()
+            if not isinstance(dialog, QMessageBox):
+                exit_prompt_results.append("no modal" if dialog is None else
+                                           f"unexpected modal: {type(dialog).__name__}")
+                return
+            accept_button = dialog.button(QMessageBox.StandardButton.Yes)
+            if accept_button is None:
+                exit_prompt_results.append("attempt-exit dialog has no Yes button")
+                return
+            QTest.mouseClick(accept_button, Qt.MouseButton.LeftButton)
+            exit_prompt_results.append("accepted")
+
+        QTimer.singleShot(0, accept_active_attempt_exit)
+        page.account_selector.setCurrentIndex(account_index)
+        app.processEvents()
+        assert page.account_selector.currentData() == "lichess:visual-b"
+        assert len(exit_prompt_results) == 1, (
+            f"Account change confirmation did not finish: {exit_prompt_results!r}")
+        assert exit_prompt_results[0] == ("accepted" if had_active_attempt else "no modal"), (
+            f"Unexpected attempt-exit confirmation result: {exit_prompt_results!r}; "
+            f"active_attempt={had_active_attempt}")
         wait_for(account_read_started.is_set)
         if ("1850" in page.metrics.text() or "1600" in page.practice_rating.text()
                 or "14" in page.metrics.text()):
