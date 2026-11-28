@@ -94,6 +94,58 @@ def main() -> None:
         assert window.width() <= width and window.height() <= height
         assert page.board.isVisible() and page.fetch.isVisible() and page.hint.isVisible()
         physical_board_side = min(page.board.width(), page.board.height()) * page.board.devicePixelRatioF()
+        if physical_board_side < 320:
+            def size_pair(size) -> tuple[int, int]:
+                return size.width(), size.height()
+
+            def describe_widget(widget) -> dict:
+                layout = widget.layout()
+                return {
+                    "class": type(widget).__name__,
+                    "name": widget.objectName(),
+                    "geometry": widget.geometry().getRect(),
+                    "size_hint": size_pair(widget.sizeHint()),
+                    "minimum_size": size_pair(widget.minimumSize()),
+                    "maximum_size": size_pair(widget.maximumSize()),
+                    "visible": widget.isVisible(),
+                    "layout": ({
+                        "class": type(layout).__name__,
+                        "geometry": layout.geometry().getRect(),
+                        "size_hint": size_pair(layout.sizeHint()),
+                        "minimum_size": size_pair(layout.minimumSize()),
+                        "contents_margins": layout.getContentsMargins(),
+                        "spacing": layout.spacing(),
+                        "items": [
+                            {
+                                "class": type(item.widget()).__name__
+                                if item.widget() is not None else None,
+                                "name": item.widget().objectName()
+                                if item.widget() is not None else None,
+                                "geometry": item.geometry().getRect(),
+                                "size_hint": size_pair(item.sizeHint()),
+                                "minimum_size": size_pair(item.minimumSize()),
+                            }
+                            for index in range(layout.count())
+                            if (item := layout.itemAt(index)) is not None
+                        ],
+                    } if layout is not None else None),
+                }
+
+            geometry_chain = []
+            current = page.board
+            while current is not None:
+                geometry_chain.append(describe_widget(current))
+                current = current.parentWidget()
+            screen = window.screen()
+            print("COMPACT_PUZZLE_GEOMETRY=" + json.dumps({
+                "requested_size": [width, height],
+                "device_pixel_ratio": page.board.devicePixelRatioF(),
+                "physical_board_side": physical_board_side,
+                "screen_geometry": screen.geometry().getRect() if screen else None,
+                "screen_available_geometry": (
+                    screen.availableGeometry().getRect() if screen else None),
+                "widget_chain": geometry_chain,
+            }, ensure_ascii=False), flush=True)
         assert physical_board_side >= 320, (
             f"Puzzle board is too small: {page.board.width()}x{page.board.height()} logical, "
             f"DPR={page.board.devicePixelRatioF():.2f}, {physical_board_side:.0f} physical"

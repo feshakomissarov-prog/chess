@@ -36,6 +36,8 @@ jobs:
     outputs:
       changed: ${{ steps.scope.outputs.changed }}
       rated_singleflight_only: ${{ steps.scope.outputs.rated_singleflight_only }}
+      compact_visual_only: ${{ steps.scope.outputs.compact_visual_only }}
+      compact_red_diagnostic: ${{ steps.scope.outputs.compact_red_diagnostic }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -78,10 +80,36 @@ jobs:
           "rated_singleflight_only=$($singleflightOnly.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           Write-Host "Only the PUZ06 rated single-flight continuation changed: $singleflightOnly"
 
+          $lastCommitFiles = @(git diff --name-only "$env:HEAD_SHA^" $env:HEAD_SHA)
+          $compactVisualAllowed = @(
+            'src/chess_coach/ui/pages/puzzle_training.py',
+            'scripts/capture_puzzle_training.py',
+            'tests/test_puzzle_training_ui.py',
+            '.github/workflows/puzzle-ux-02-verification.yml',
+            '.github/workflows/windows-tests.yml',
+            'docs/handoffs/PUZ_UX_06_EXECUTION_LOG.md'
+          )
+          $compactVisualOnly = ($lastCommitFiles.Count -gt 0) -and
+            -not [bool]($lastCommitFiles | Where-Object { $_ -notin $compactVisualAllowed }) -and
+            [bool]($lastCommitFiles | Where-Object { $_ -in @(
+              'src/chess_coach/ui/pages/puzzle_training.py',
+              'scripts/capture_puzzle_training.py',
+              'tests/test_puzzle_training_ui.py'
+            ) })
+          "compact_visual_only=$($compactVisualOnly.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Only the PUZ06 compact puzzle visual continuation changed in this commit: $compactVisualOnly"
+          $compactRedDiagnostic = $compactVisualOnly -and
+            -not [bool]($lastCommitFiles | Where-Object { $_ -in @(
+              'src/chess_coach/ui/pages/puzzle_training.py',
+              'tests/test_puzzle_training_ui.py'
+            ) })
+          "compact_red_diagnostic=$($compactRedDiagnostic.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Compact visual measurement-only RED diagnostic commit: $compactRedDiagnostic"
+
   l1-targeted:
     name: L1 targeted RED/GREEN
     needs: [detect-visual-scope]
-    if: needs.detect-visual-scope.outputs.rated_singleflight_only != 'true'
+    if: needs.detect-visual-scope.outputs.rated_singleflight_only != 'true' && needs.detect-visual-scope.outputs.compact_visual_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -177,7 +205,7 @@ jobs:
   puz-ux-05-red-baseline:
     name: L1 RED on exact base
     needs: [detect-visual-scope]
-    if: needs.detect-visual-scope.outputs.rated_singleflight_only != 'true'
+    if: needs.detect-visual-scope.outputs.rated_singleflight_only != 'true' && needs.detect-visual-scope.outputs.compact_visual_only != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -220,6 +248,109 @@ jobs:
             "PUZ-UX-05 regression suite failed on unchanged base as expected." | Out-File -FilePath "$env:GITHUB_STEP_SUMMARY" -Append
           } finally { Pop-Location }
           exit 0
+
+  puz06-compact-visual-l1:
+    name: L1 PUZ06 compact 1120x640 geometry
+    needs: [detect-visual-scope]
+    if: github.event.pull_request.head.ref == 'codex/puz-ux-05-owner-live-next-replay' && github.event.pull_request.draft && needs.detect-visual-scope.outputs.compact_visual_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v7.1.0
+        timeout-minutes: 5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Compile compact capture and UI test
+        run: >-
+          python -m py_compile scripts/capture_puzzle_training.py
+          src/chess_coach/ui/pages/puzzle_training.py tests/test_puzzle_training_ui.py
+      - name: Configure isolated native Windows display
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if ($bounds.Width -lt 1120 -or $bounds.Height -lt 640) { throw "Runner display is below compact visual target." }
+      - name: Measure original compact target without changing acceptance threshold
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          QT_SCALE_FACTOR: "1.5"
+          CC_PUZZLE_VISUAL_SIZE: 1120x640
+          CC_PUZZLE_VISUAL_OUTPUT: visual-evidence/puz06-compact-l1
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "puz06-compact-l1.log"
+          python -u -X faulthandler scripts/capture_puzzle_training.py *> $log
+          $code = $LASTEXITCODE
+          Get-Content -LiteralPath $log
+          if ('${{ needs.detect-visual-scope.outputs.compact_red_diagnostic }}' -eq 'true') {
+            if ($code -eq 0) { throw "Expected the current 1120x640 compact board threshold to reproduce RED." }
+            $output = Get-Content -LiteralPath $log -Raw
+            if ($output -notmatch 'COMPACT_PUZZLE_GEOMETRY=' -or $output -notmatch 'Puzzle board is too small') {
+              throw "Capture failed before producing the expected compact geometry diagnostic."
+            }
+            Write-Host "Expected RED reproduced with geometry diagnostics."
+          } elseif ($code -ne 0) { throw "Compact capture failed with exit code $code." }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: puz06-compact-l1-${{ github.event.pull_request.head.sha }}
+          path: visual-evidence/puz06-compact-l1/
+          if-no-files-found: warn
+          retention-days: 14
+
+  puz06-compact-visual-l2:
+    name: L2 PUZ06 compact visual and mode controls
+    needs: [detect-visual-scope, puz06-compact-visual-l1]
+    if: github.event.pull_request.head.ref == 'codex/puz-ux-05-owner-live-next-replay' && github.event.pull_request.draft && needs.detect-visual-scope.outputs.compact_visual_only == 'true' && needs.detect-visual-scope.outputs.compact_red_diagnostic != 'true' && needs.puz06-compact-visual-l1.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v7.1.0
+        timeout-minutes: 5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run focused puzzle UI and mode contracts
+        timeout-minutes: 4
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          python -X faulthandler -m pytest -o addopts= -o faulthandler_timeout=15 -vv
+          tests/test_puzzle_training_ui.py tests/test_puz_ux_06_modes.py
+      - name: Configure isolated native Windows display
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if ($bounds.Width -lt 1120 -or $bounds.Height -lt 640) { throw "Runner display is below compact visual target." }
+      - name: Capture compact READY and feedback states at unchanged 320 physical minimum
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          QT_SCALE_FACTOR: "1.5"
+          CC_PUZZLE_VISUAL_SIZE: 1120x640
+          CC_PUZZLE_VISUAL_OUTPUT: visual-evidence/puz06-compact-l2
+        run: python -u -X faulthandler scripts/capture_puzzle_training.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: puz06-compact-l2-${{ github.event.pull_request.head.sha }}
+          path: visual-evidence/puz06-compact-l2/
+          if-no-files-found: error
+          retention-days: 14
 
   puz06-rated-singleflight-l1:
     name: L1 PUZ06 rated single-flight
