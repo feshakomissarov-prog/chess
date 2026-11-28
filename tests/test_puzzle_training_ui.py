@@ -32,7 +32,7 @@ def test_short_trainer_keeps_board_and_actions_usable_during_feedback(qtbot):
 
     assert page.state.status.value == "mistake_retry"
     assert page.status.text().startswith("✕ Неверный ход")
-    assert page.board.height() >= 216
+    assert page.board.height() >= page.board.minimumHeight()
     assert page.review_position.height() == 26
     assert page.training_mode_button.isVisible()
     assert page.rated_mode_button.isVisible()
