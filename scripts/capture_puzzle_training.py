@@ -163,6 +163,22 @@ def main() -> None:
             app.processEvents()
             page._controls_layout.activate()
             app.processEvents()
+            assert page.training_mode_button.isVisible()
+            assert page.rated_mode_button.isVisible()
+            mode_rectangles = []
+            for widget in (page.training_mode_button, page.rated_mode_button,
+                           page.fetch, page.hint, page.reveal, page.repeat, page.next):
+                assert widget.isVisible(), f"{widget.accessibleName() or widget.text()} is hidden at {size_text}"
+                rect = widget.rect().translated(widget.mapTo(window, QPoint(0, 0)))
+                assert window.rect().contains(rect), (
+                    f"{widget.accessibleName() or widget.text()} outside window: {rect.getRect()}"
+                )
+                if widget in (page.training_mode_button, page.rated_mode_button):
+                    mode_rectangles.append(rect)
+            assert not mode_rectangles[0].intersects(mode_rectangles[1]), (
+                f"Training mode buttons overlap at {size_text}: "
+                f"{mode_rectangles[0].getRect()} / {mode_rectangles[1].getRect()}"
+            )
             for button in (page.hint, page.reveal, page.repeat, page.retry_save, page.next):
                 if button.isVisible():
                     assert button.width() >= button.sizeHint().width(), (

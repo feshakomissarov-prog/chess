@@ -285,6 +285,7 @@ jobs:
           CC_PUZZLE_VISUAL_SIZE: 1120x640
           CC_PUZZLE_VISUAL_OUTPUT: visual-evidence/puz06-compact-l1
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $log = Join-Path $env:RUNNER_TEMP "puz06-compact-l1.log"
           python -u -X faulthandler scripts/capture_puzzle_training.py *> $log
           $code = $LASTEXITCODE

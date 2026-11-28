@@ -2032,7 +2032,8 @@ class PuzzleTrainingPage(QWidget):
             if center_layout is not None:
                 center_layout.setSpacing(0)
             for button in (self.hint, self.reveal, self.repeat, self.retry_save, self.next):
-                button.setFixedHeight(32)
+                button.setFixedHeight(25 if self.height() < 650 else 32)
+            self._controls_layout.setVerticalSpacing(0 if self.height() < 650 else 2)
         else:
             self._training_root_layout.setContentsMargins(10, 6, 10, 10)
             self._training_root_layout.setSpacing(6)
@@ -2048,6 +2049,7 @@ class PuzzleTrainingPage(QWidget):
             for button in (self.hint, self.reveal, self.repeat, self.retry_save, self.next):
                 button.setMaximumHeight(16777215)
                 button.setMinimumHeight(38)
+            self._controls_layout.setVerticalSpacing(2)
         if compact_controls != self._controls_compact:
             self._controls_compact = compact_controls
             self._sync_control_layout()

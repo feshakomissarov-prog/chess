@@ -13,6 +13,32 @@ def test_initial_puzzle_instruction_fits_compact_feedback_area(qtbot):
     assert page.status.wordWrap()
 
 
+def test_short_trainer_keeps_board_and_actions_usable_during_feedback(qtbot):
+    page = PuzzleTrainingPage(demo=True)
+    qtbot.addWidget(page)
+    page.resize(820, 488)
+    page.show()
+    qtbot.waitUntil(lambda: page.board.width() >= 300)
+
+    assert page.board.height() >= 216
+    assert page.training_mode_button.isVisible()
+    assert page.rated_mode_button.isVisible()
+    for button in (page.hint, page.reveal, page.repeat, page.next):
+        assert button.isVisible()
+        assert button.height() == 25
+        assert page.rect().contains(button.rect().translated(button.mapTo(page, button.rect().topLeft())))
+
+    page._submit_move(chess.Move.from_uci("d7d6"))
+
+    assert page.state.status.value == "mistake_retry"
+    assert page.status.text().startswith("✕ Неверный ход")
+    assert page.board.height() >= 216
+    assert page.training_mode_button.isVisible()
+    assert page.rated_mode_button.isVisible()
+    for button in (page.hint, page.reveal, page.repeat, page.next):
+        assert button.isVisible()
+
+
 def test_right_annotations_do_not_move_and_lmb_click_click_solves(qtbot):
     page = PuzzleTrainingPage(demo=True)
     qtbot.addWidget(page)
