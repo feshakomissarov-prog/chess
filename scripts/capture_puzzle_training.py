@@ -181,6 +181,10 @@ def main() -> None:
             )
             for button in (page.hint, page.reveal, page.repeat, page.retry_save, page.next):
                 if button.isVisible():
+                    assert button.height() >= 30, (
+                        f"Action target is too short at {size_text}: "
+                        f"{button.text()} height={button.height()}"
+                    )
                     assert button.width() >= button.sizeHint().width(), (
                         f"Button text may be clipped at {size_text}: "
                         f"{button.text()} width={button.width()} "
